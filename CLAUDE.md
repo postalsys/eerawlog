@@ -18,19 +18,19 @@ There is no build step. Source is plain CommonJS; `bin/eerawlog.js` is a one-lin
 - `npm run format` / `npm run format:check` - Prettier 3 with `.prettierrc.js` (4-space, single quotes, 160 col, no trailing commas, `arrowParens: 'avoid'`); `.prettierignore` skips the lockfile and `CHANGELOG.md`.
 - `npm run test:coverage` - the test suite under `c8`. The CLI tests spawn `bin/eerawlog.js` as subprocesses; c8 still covers `index.js` because `NODE_V8_COVERAGE` is inherited by the children.
 - `npm run test:cjs` - the suite with `require(esm)` disabled (see Platform constraints).
-- CI (`.github/workflows/test.yaml`) runs `npm ci`, lint, format check and tests on Node 20, 22 and 24, plus `npm run test:cjs` on Node 22 and 24. `engines.node` is `>=20.0.0`.
+- CI (`.github/workflows/test.yaml`) runs `npm ci`, lint, format check and tests on Node 20, 22, 24 and latest, plus `npm run test:cjs` on all of them except Node 20. `engines.node` is `>=20.0.0`.
 - `npm run update` - wipes `node_modules`/`package-lock.json`, runs `ncu -u`, reinstalls. See Platform constraints below before accepting any bump.
 
 ## Platform constraints
 
-eerawlog sits in the EmailEngine dependency tree, and EmailEngine ships as a `@yao-pkg/pkg` binary that snapshots a CommonJS module graph and cannot load ES modules. Its DigitalOcean one-click images update EmailEngine but never the Node.js under it. Two rules follow:
+eerawlog is a devDependency of EmailEngine (`../emailengine`), so it is not part of its `@yao-pkg/pkg` binary, but it follows the same rules as the packages that are: pkg snapshots a CommonJS module graph and cannot load ES modules. EmailEngine itself needs Node.js 22.19 or newer, this package keeps a lower floor of its own. Two rules:
 
 - **Node.js 20 is the minimum.** Code, tests and tooling must work on Node 20, 22 and 24 (`engines.node` is `>=20.0.0`).
 - **Everything that reaches runtime must be genuinely CommonJS-loadable.** The package and every dependency, direct and transitive, must ship real CommonJS: `require()` has to work with `--no-experimental-require-module`, and a CommonJS entry that only wraps a dynamic `import()` of ESM code does not count. Node 22+ (and 20.19) enable `require(esm)` by default, so an ESM-only dependency loads transparently in a plain `npm test` and hides the problem.
 
 How to check:
 
-- `npm run test:cjs` runs the suite with `NODE_OPTIONS=--no-experimental-require-module` (inherited by the spawned CLI processes), so an ESM-only dependency fails there. CI runs it on Node 22 and 24. Run it after `npm run update` or any dependency bump.
+- `npm run test:cjs` runs the suite with `NODE_OPTIONS=--no-experimental-require-module` (inherited by the spawned CLI processes), so an ESM-only dependency fails there. CI runs it on Node 22, 24 and latest. Run it after `npm run update` or any dependency bump.
 - Also inspect the metadata: no runtime dependency's `package.json` may declare `"type": "module"` unless it also exposes a genuine CommonJS entry via an `exports` `require` condition. The devDependencies (eslint, prettier, c8) include ESM packages and never reach runtime, so scan only the production tree (expect no output): `for d in $(npm ls --omit=dev --all --parseable | tail -n +2); do grep -l '"type": *"module"' $d/package.json; done`.
 - Never add or upgrade to an ESM-only dependency. If a new major has gone ESM-only, pin the last CommonJS major in `.ncurc.js` (`reject` or `target`) with a comment giving the reason, instead of upgrading.
 
@@ -50,7 +50,7 @@ process.stdin -> split2(Parse) -> Logger (Writable, objectMode) -> process.stdou
     - `src === 'connection'` with `host`+`port` - IMAP connection establishment.
     - `src === 'tls'` with `algo`+`version` - TLS session info.
     - `src` + `data` (base64) - raw socket bytes; `src === 's'` is server->client (xterm color 39), anything else is client->server (color 119). The `[SC]` prefix flags secure/compressed.
-- `this.prevConn` tracks the last printed `cid` (connection id). Whenever a new `cid` is seen, a bold connection header is emitted before the line, so multi-line raw dumps stay grouped under the connection they belong to.
+- `this.prevCid` tracks the last printed `cid` (connection id). Whenever a new `cid` is seen, a bold connection header is emitted before the line, so multi-line raw dumps stay grouped under the connection they belong to.
 
 ### Filtering
 
@@ -64,7 +64,7 @@ Filter semantics in `_write`:
 
 ### Adding a new log shape
 
-Add another `if (chunk && chunk.value && ...)` block in `_write`. Follow the existing conventions: build a `${timePrefix}LABEL:` prefix (`timePrefix` is empty when the user passed `--no-time`), use `clc.xterm(<color>)` for coloring, and if the entry belongs to a connection, emit a `prevConn` header first so it groups correctly with surrounding raw traffic (`_printConnHeader` is a no-op under `--no-cid`).
+Add another `if (value.<field> ...)` block in `_write` (`value` is `chunk.value`, already checked and filtered at that point). Follow the existing conventions: build a `${timePrefix}LABEL:` prefix (`timePrefix` is empty when the user passed `--no-time`), use `clc.xterm(<color>)` for coloring, and if the entry belongs to a connection, call `this._printConnHeader(value)` first so it groups correctly with surrounding raw traffic (it is a no-op under `--no-cid`).
 
 ## Releases
 
